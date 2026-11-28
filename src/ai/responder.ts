@@ -7,7 +7,7 @@ import { resolveService, runtime, withServiceGreeting } from '../core/settings.j
 import { toneOf, type Notifier, type NotifyDetails } from '../core/notify.js';
 import { checkOutbound } from './outbound.js';
 import { expandLinks, linksBlock, maskLinks, type CustomerLink } from './links.js';
-import { decide, personalTopics, resolveMode, type PersonalTopic } from './gate.js';
+import { decide, moneyTopic, personalTopics, resolveMode, type PersonalTopic } from './gate.js';
 import { isPaused } from '../core/pause.js';
 import { AiProvider, completeDraft, DRAFT_EXAMPLE, type AiDraft, type ChatMessage, type ContentPart } from './provider.js';
 import { activeInterfaceKnowledge, effectiveInterfaceMode, type InterfaceScreen } from './interface-kb.js';
@@ -1013,7 +1013,9 @@ export class Responder {
     const conversation = this.store.getConversation(conversationId);
     const suggestion = this.store.getSuggestion(suggestionId);
     if (!conversation || !suggestion || suggestion.status !== 'pending' || !suggestion.text?.trim()) return;
-    const why = resolveMode(conversation) !== 'auto' ? 'режим не auto'
+    const inbound = this.store.db.prepare('SELECT text FROM message WHERE id = ?').get(messageId) as { text: string | null } | undefined;
+    const why = moneyTopic(inbound?.text ?? '') ? 'деньги, тариф или продление'
+      : resolveMode(conversation) !== 'auto' ? 'режим не auto'
       : isPaused() ? 'пауза помощника'
         : !this.inboundStillCurrent(conversationId, messageId) ? 'клиент написал ещё'
           : this.claimedByOperator(conversationId, inboundAt) || this.heldByOperator(conversationId) ? 'ответил оператор'
@@ -1036,6 +1038,8 @@ export class Responder {
     }
     this.store.decideSuggestion(suggestionId, 'sent');
     this.store.logEvent('ai_fallback_sent', conversationId, { suggestion: suggestionId, minutes: config.ai.fallbackMinutes });
+    // Метка для просмотра: оператор видит в диалоге, что ответ ушёл без него.
+    this.store.addNote(conversationId, `Помощник ответил сам: оператор не ответил за ${config.ai.fallbackMinutes} мин. Проверьте ответ.`);
     log.info(`Диалог ${conversationId}: оператор не ответил за ${config.ai.fallbackMinutes} мин — ответ помощника отправлен`);
   }
 

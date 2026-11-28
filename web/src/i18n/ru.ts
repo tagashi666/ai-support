@@ -1019,6 +1019,7 @@ export const ru = {
   'activity.reason.mode': 'режим «Подсказывает»',
   'activity.reason.sensitive': 'чувствительная тема или просьба о человеке',
   'activity.reason.lowConfidence': 'не уверен в ответе',
+  'activity.reason.fallback': 'ушёл сам: оператор не ответил',
   'activity.reason.noKb': 'нет ответа в статьях',
   'activity.reason.askedHuman': 'сам попросил человека',
   'activity.reason.tone': 'клиент на взводе',

@@ -124,6 +124,16 @@ function clarifiedSince(store: Store, conversationId: number, since: number): nu
 
 /** Уточняющих вопросов за 30 минут: «устройство?» и «приложение?» — норма, третий — уже допрос. */
 export const MAX_CLARIFY = 2;
+/**
+ * Деньги, возврат, тариф, продление: отложенный ответ без оператора здесь не
+ * уходит никогда (решение владельца, 11.2026) — только предложка.
+ */
+export function moneyTopic(text: string): boolean {
+  const normalized = text.toLocaleLowerCase('ru').replace(/ё/g, 'е');
+  return isSensitive(text) || personalTopics(text).some((topic) => topic === 'payment' || topic === 'tariff')
+    || /оплат|плат[её]ж|заплат|баланс|деньг|денег|руб|₽|возврат|верн[иу]т|списа|тариф|продл|подписк\p{L}* (?:купить|оплатить)|скидк|промокод/u.test(normalized);
+}
+
 /** Порог уверенности для платежей: деньги — выше общего. */
 export const PAYMENT_MIN_CONFIDENCE = 0.8;
 
@@ -220,7 +230,7 @@ export function decide(
   // решает человек.
   const clarifying = isClarifyingQuestion(draft);
   if (clarifying && clarifiedSince(store, conversation.id, conversationStart(conversation, CLARIFY_WINDOW_MS)) >= MAX_CLARIFY) {
-    return { action: 'suggest', reason: 'уточняющих вопросов уже два', kind: 'hold' };
+    return { action: 'suggest', reason: 'уточняющий вопрос задавали уже дважды', kind: 'hold' };
   }
   if (runtime.requireKb && kbHits === 0 && !clarifying) {
     return { action: 'suggest', reason: 'ответ не опирается на базу знаний', kind: 'hold' };
@@ -237,7 +247,7 @@ export function decide(
     // Ответ с опорой, но чуть ниже порога: оператор видит предложку, а если
     // молчит — ответ уйдёт сам (Responder, AI_FALLBACK_*).
     return { action: 'suggest', reason: `уверенность ${draft.confidence.toFixed(2)} ниже порога`, kind: 'hold',
-      fallback: kbHits > 0 && draft.confidence >= config.ai.fallbackConfidence };
+      fallback: kbHits > 0 && draft.confidence >= config.ai.fallbackConfidence && !moneyTopic(clientText) };
   }
   if (conversation.escalated) return { action: 'suggest', reason: 'диалог эскалирован', kind: 'hold' };
   if (isSensitive(clientText)) return { action: 'suggest', reason: 'чувствительная тема', kind: 'handoff' };

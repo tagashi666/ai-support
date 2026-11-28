@@ -188,7 +188,7 @@ export const REASON_LABEL: Record<ActivityReason, Key> = {
   tone: 'activity.reason.tone', important: 'activity.reason.important', hold: 'activity.reason.hold',
   waiting_human: 'activity.reason.waitingHuman', limit: 'activity.reason.limit', window: 'activity.reason.window',
   clarify_again: 'activity.reason.clarifyAgain', internal_data: 'activity.reason.internalData', error: 'activity.reason.error',
-  other: 'activity.reason.other',
+  fallback: 'activity.reason.fallback', other: 'activity.reason.other',
 };
 
 export const FEEDBACK_REASONS: readonly FeedbackReason[] = ['fact', 'tone', 'topic', 'no_kb'];

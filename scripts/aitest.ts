@@ -1913,6 +1913,12 @@ console.log('\n[ жизненный цикл диалога ]');
     store.recordOutbound({ conversationId: g.id, author: 'agent', text: 'Сейчас подскажу' });
     await new Promise((resolve) => setTimeout(resolve, 400));
     check('оператор ответил — отложенный ответ не уходит', sentTo(g.id).length === 0, sentTo(g.id));
+    const money = open('как продлить подписку роутер keenetic');
+    await new Responder(store, box, customersStub, undefined, undefined, fixed(near)).handleInbound(money.get());
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    check('продление — отложенный ответ без оператора не уходит', sentTo(money.id).length === 0, sentTo(money.id));
+    check('отложенный ответ помечен заметкой для просмотра',
+      store.listMessages(f.id, 20).some((m) => m.author === 'system' || (m.text ?? '').includes('Помощник ответил сам')));
     (cfgF.ai as { fallbackMinutes: number }).fallbackMinutes = prevMinutes;
     rtL.minConfidence = prevConfidence;
     store.syncKb('fallback-test', []);

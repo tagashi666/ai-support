@@ -138,17 +138,20 @@ export function listActivity(db: Database.Database, query: ActivityQuery, now = 
   const oldest = suggestions.length ? suggestions[suggestions.length - 1]!.created_at : before;
   const side = db.prepare(`
     SELECT kind, payload FROM event
-     WHERE created_at >= ? AND kind IN ('ai_draft', 'suggestion_rejected', 'ai_feedback')
+     WHERE created_at >= ? AND kind IN ('ai_draft', 'suggestion_rejected', 'ai_feedback', 'ai_fallback_sent')
   `).all(Math.max(0, Math.min(oldest, since) - DRAFT_EVENT_SLACK_MS)) as Array<{ kind: string; payload: string | null }>;
   const gate = new Map<number, { action: string; reason: unknown }>();
   const rejected = new Map<number, string>();
   const wrong = new Set<number>();
+  const fallback = new Set<number>();
   for (const row of side) {
     const payload = payloadOf(row.payload);
     if (row.kind === 'ai_draft' && Number.isSafeInteger(payload['suggestion'])) {
       gate.set(payload['suggestion'] as number, { action: String(payload['action'] ?? ''), reason: payload['reason'] });
     } else if (row.kind === 'suggestion_rejected' && Number.isSafeInteger(payload['suggestion_id'])) {
       rejected.set(payload['suggestion_id'] as number, typeof payload['reason'] === 'string' ? payload['reason'] : '');
+    } else if (row.kind === 'ai_fallback_sent' && Number.isSafeInteger(payload['suggestion'])) {
+      fallback.add(payload['suggestion'] as number);
     } else if (row.kind === 'ai_feedback' && Number.isSafeInteger(payload['message'])) {
       wrong.add(payload['message'] as number);
     }
@@ -171,7 +174,8 @@ export function listActivity(db: Database.Database, query: ActivityQuery, now = 
       conversation_id: row.conversation_id,
       name: nameOf(row),
       text: clip(row.text),
-      reason: kind === 'auto' ? null : reasonCode(verdict?.reason),
+      // Ответ ушёл сам, потому что оператор молчал: помечен для просмотра.
+      reason: kind === 'auto' ? (fallback.has(row.id) ? 'fallback' : null) : reasonCode(verdict?.reason),
       reject_reason: kind === 'draft_rejected' ? (rejected.get(row.id) || null) : null,
       message_id: byAi ? row.message_id : null,
       suggestion_id: row.id,

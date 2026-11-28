@@ -359,7 +359,7 @@ export type ActivityKind =
 /** Почему помощник не ответил сам — код; слова рисует панель. */
 export type ActivityReason =
   | 'pause' | 'mode' | 'sensitive' | 'low_confidence' | 'no_kb' | 'asked_human' | 'tone' | 'important'
-  | 'hold' | 'waiting_human' | 'limit' | 'window' | 'clarify_again' | 'internal_data' | 'error' | 'other';
+  | 'hold' | 'waiting_human' | 'limit' | 'window' | 'clarify_again' | 'internal_data' | 'error' | 'fallback' | 'other';
 
 /** Причины «Это неверно» (6.1, 6.7). */
 export type FeedbackReason = 'fact' | 'tone' | 'topic' | 'no_kb';
