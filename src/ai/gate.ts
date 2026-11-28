@@ -228,12 +228,16 @@ export function decide(
   // фактов в нём нет, выдумать в нём нечего, а оператор начинает с него
   // примерно в трети обращений. Второй вопрос подряд — уже допрос, его
   // решает человек.
+  // Отказ предохранителя — не передача: оператор видит предложку, а если
+  // молчит AI_FALLBACK_MINUTES — ответ уходит сам (Responder). Деньги,
+  // возврат, тариф и продление сами не уходят никогда.
+  const fallback = !draft.needsHuman && draft.confidence >= config.ai.fallbackConfidence && !moneyTopic(clientText);
   const clarifying = isClarifyingQuestion(draft);
   if (clarifying && clarifiedSince(store, conversation.id, conversationStart(conversation, CLARIFY_WINDOW_MS)) >= MAX_CLARIFY) {
-    return { action: 'suggest', reason: 'уточняющий вопрос задавали уже дважды', kind: 'hold' };
+    return { action: 'suggest', reason: 'уточняющий вопрос задавали уже дважды', kind: 'hold', fallback };
   }
   if (runtime.requireKb && kbHits === 0 && !clarifying) {
-    return { action: 'suggest', reason: 'ответ не опирается на базу знаний', kind: 'hold' };
+    return { action: 'suggest', reason: 'ответ не опирается на базу знаний', kind: 'hold', fallback };
   }
   // Флаг модели уважаем, но не как безусловное вето: при выключенной
   // опоре на базу знаний решает уверенность, иначе переключатель
@@ -244,10 +248,7 @@ export function decide(
   const threshold = personalTopics(clientText).includes('payment')
     ? Math.max(runtime.minConfidence, PAYMENT_MIN_CONFIDENCE) : runtime.minConfidence;
   if (draft.confidence < threshold) {
-    // Ответ с опорой, но чуть ниже порога: оператор видит предложку, а если
-    // молчит — ответ уйдёт сам (Responder, AI_FALLBACK_*).
-    return { action: 'suggest', reason: `уверенность ${draft.confidence.toFixed(2)} ниже порога`, kind: 'hold',
-      fallback: kbHits > 0 && draft.confidence >= config.ai.fallbackConfidence && !moneyTopic(clientText) };
+    return { action: 'suggest', reason: `уверенность ${draft.confidence.toFixed(2)} ниже порога`, kind: 'hold', fallback };
   }
   if (conversation.escalated) return { action: 'suggest', reason: 'диалог эскалирован', kind: 'hold' };
   if (isSensitive(clientText)) return { action: 'suggest', reason: 'чувствительная тема', kind: 'handoff' };

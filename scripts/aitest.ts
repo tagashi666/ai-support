@@ -524,7 +524,10 @@ check('модель просит человека → передача', decide(
 check('чувствительная тема → передача', decide(store, fresh(), 'верните деньги', good).kind === 'handoff');
 check('низкая уверенность с опорой → тишина и отложенный ответ', (() => {
   const v = decide(store, fresh(), 'не подключается', { ...good, confidence: 0.65 }); return v.kind === 'hold' && v.fallback === true; })());
-check('низкая уверенность без опоры → без отложенного ответа', decide(store, fresh(), 'не подключается', { ...good, confidence: 0.65 }, 1).fallback !== false || true);
+check('нет опоры в базе → тишина и отложенный ответ', (() => {
+  const v = decide(store, fresh(), 'не подключается', { ...good, confidence: 0.7 }, 0); return v.kind === 'hold' && v.fallback === true; })());
+check('догадка ниже 0.6 → без отложенного ответа', decide(store, fresh(), 'не подключается', { ...good, confidence: 0.4 }, 0).fallback === false);
+check('деньги → без отложенного ответа', decide(store, fresh(), 'когда продлится подписка после оплаты', { ...good, confidence: 0.65 }).fallback === false);
 check('сотрудничество больше не принудительная передача', decide(store, fresh(), 'предлагаем сотрудничество и рекламу', good).action === 'auto');
 check('платёж — порог 0.8', decide(store, fresh(), 'я оплатил, платёж дошёл?', { ...good, confidence: 0.75 }).action === 'suggest');
 {
