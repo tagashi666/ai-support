@@ -1,12 +1,22 @@
 import { runtime } from '../core/settings.js';
 import { isPaused } from '../core/pause.js';
-import { toneOf } from '../core/notify.js';
+import { config } from '../config.js';
 import { replyWindow, type Conversation, type Store } from '../core/store.js';
 import type { AiDraft } from './provider.js';
 
 export interface GateDecision {
   action: 'auto' | 'shadow' | 'suggest' | 'skip';
   reason: string;
+  /**
+   * Что делать, если не auto (11.2026, разбор «автоответчика»):
+   * - handoff — нужно действие человека: клиенту сообщение о передаче;
+   * - waiting — диалог уже ждёт специалиста: не чаще срока — напоминание;
+   * - hold — отказал предохранитель: клиенту ничего, оператору уведомление
+   *   и предложка; при fallback ответ уйдёт сам, если оператор молчит;
+   * - mode — режим или пауза не дают отвечать: как раньше, «передал».
+   */
+  kind?: 'handoff' | 'waiting' | 'hold' | 'mode';
+  fallback?: boolean;
 }
 
 /**
@@ -20,9 +30,10 @@ const SENSITIVE = [
   // «суд» — только формы самого слова: «судя по всему» и «судить» сюда не
   // попадают. \b в JS не видит кириллицу, поэтому границы — через \p{L}.
   /(?<!\p{L})(?:суд(?:а|у|ом|е|ы|ов|ам|ами|ах)?|судебн\p{L}*|засуд\p{L}*)(?!\p{L})|юрист|адвокат|жалоб|жаловать|пожалуюсь|прокуратур|роскомнадзор|полици/iu,
-  /взлом|украл|угнал|доступ к аккаунту|сменил пароль/i,
-  /パートナ|партн[её]рств|сотрудничеств|оптом|реселл/i,
 ];
+// Взлом и сотрудничество убраны (11.2026): на них есть готовые ответы в базе
+// знаний — «что проверить и что прислать», «куда писать о сотрудничестве».
+// Принудительная передача отправляла «ждите специалиста» даже спаму.
 
 /**
  * Клиент явно зовёт живого человека — модель не должна перехватывать.
@@ -105,11 +116,16 @@ function conversationStart(conversation: Conversation, windowMs: number, now = D
  * сама спросить «на каком устройстве?», хотя это первый вопрос, а не второй.
  * Признак — сама форма сообщения: короткий вопрос, как в isClarifyingQuestion.
  */
-function clarifiedSince(store: Store, conversationId: number, since: number): boolean {
-  return store.listMessages(conversationId, 30).some((message) =>
+function clarifiedSince(store: Store, conversationId: number, since: number): number {
+  return store.listMessages(conversationId, 30).filter((message) =>
     message.direction === 'out' && message.author === 'ai' && message.created_at > since
-    && isClarifyingQuestion({ reply: message.text ?? '', clarify: true, needsHuman: false }));
+    && isClarifyingQuestion({ reply: message.text ?? '', clarify: true, needsHuman: false })).length;
 }
+
+/** Уточняющих вопросов за 30 минут: «устройство?» и «приложение?» — норма, третий — уже допрос. */
+export const MAX_CLARIFY = 2;
+/** Порог уверенности для платежей: деньги — выше общего. */
+export const PAYMENT_MIN_CONFIDENCE = 0.8;
 
 /** Черновик — ровно один короткий вопрос клиенту, без советов. */
 export function isClarifyingQuestion(draft: Pick<AiDraft, 'reply' | 'clarify' | 'needsHuman'>): boolean {
@@ -176,16 +192,21 @@ export function decide(
   }
   // Диалог ждёт специалиста: по существу клиенту AI не отвечает, но свежий
   // черновик оператору нужен — прежнюю предложку погасило новое входящее.
-  if (conversation.handoff_at) {
+  // Передача не глушит разговор целиком (11.2026): по тому, ради чего звали
+  // человека (модель снова просит его, платёж, возврат), — только предложка
+  // и редкое напоминание; новый вопрос с опорой на базу помощник отвечает сам.
+  if (conversation.handoff_at && (draft.needsHuman || isSensitive(clientText))) {
     return mode === 'shadow' ? { action: 'shadow', reason: 'теневой режим: только внутренний черновик' }
-      : { action: 'suggest', reason: 'диалог ждёт специалиста: только предложка' };
+      : { action: 'suggest', reason: 'диалог ждёт специалиста: только предложка', kind: 'waiting' };
   }
 
   if (mode === 'shadow') return { action: 'shadow', reason: 'теневой режим: только внутренний черновик' };
-  if (mode !== 'auto') return { action: 'suggest', reason: `режим ${mode}` };
+  if (mode !== 'auto') return { action: 'suggest', reason: `режим ${mode}`, kind: 'mode' };
   // Пустой reply при needs_human — законный ответ «нужен человек»: отправлять
   // клиенту нечего, что бы ни говорили уверенность и опора.
-  if (!draft.reply.trim()) return { action: 'suggest', reason: 'нет текста для клиента' };
+  if (!draft.reply.trim()) {
+    return { action: 'suggest', reason: 'нет текста для клиента', kind: draft.needsHuman ? 'handoff' : 'hold' };
+  }
 
   // Главный предохранитель против выдумок: если база знаний по вопросу
   // ничего не нашла, ответ построен на общих соображениях модели. Такое
@@ -198,26 +219,30 @@ export function decide(
   // примерно в трети обращений. Второй вопрос подряд — уже допрос, его
   // решает человек.
   const clarifying = isClarifyingQuestion(draft);
-  if (clarifying && clarifiedSince(store, conversation.id, conversationStart(conversation, CLARIFY_WINDOW_MS))) {
-    return { action: 'suggest', reason: 'уточняющий вопрос уже задавали' };
+  if (clarifying && clarifiedSince(store, conversation.id, conversationStart(conversation, CLARIFY_WINDOW_MS)) >= MAX_CLARIFY) {
+    return { action: 'suggest', reason: 'уточняющих вопросов уже два', kind: 'hold' };
   }
   if (runtime.requireKb && kbHits === 0 && !clarifying) {
-    return { action: 'suggest', reason: 'ответ не опирается на базу знаний' };
+    return { action: 'suggest', reason: 'ответ не опирается на базу знаний', kind: 'hold' };
   }
   // Флаг модели уважаем, но не как безусловное вето: при выключенной
   // опоре на базу знаний решает уверенность, иначе переключатель
   // «разрешить отвечать без опоры» не делал бы ничего.
   if (draft.needsHuman && (runtime.requireKb || draft.confidence < 0.85)) {
-    return { action: 'suggest', reason: 'модель сама просит человека' };
+    return { action: 'suggest', reason: 'модель сама просит человека', kind: 'handoff' };
   }
-  if (draft.confidence < runtime.minConfidence) {
-    return { action: 'suggest', reason: `уверенность ${draft.confidence.toFixed(2)} ниже порога` };
+  const threshold = personalTopics(clientText).includes('payment')
+    ? Math.max(runtime.minConfidence, PAYMENT_MIN_CONFIDENCE) : runtime.minConfidence;
+  if (draft.confidence < threshold) {
+    // Ответ с опорой, но чуть ниже порога: оператор видит предложку, а если
+    // молчит — ответ уйдёт сам (Responder, AI_FALLBACK_*).
+    return { action: 'suggest', reason: `уверенность ${draft.confidence.toFixed(2)} ниже порога`, kind: 'hold',
+      fallback: kbHits > 0 && draft.confidence >= config.ai.fallbackConfidence };
   }
-  if (conversation.escalated) return { action: 'suggest', reason: 'диалог эскалирован' };
-  if (isSensitive(clientText)) return { action: 'suggest', reason: 'чувствительная тема' };
-  if (toneOf(clientText) === 'агрессивный') {
-    return { action: 'suggest', reason: 'клиент на взводе — нужен человек' };
-  }
+  if (conversation.escalated) return { action: 'suggest', reason: 'диалог эскалирован', kind: 'hold' };
+  if (isSensitive(clientText)) return { action: 'suggest', reason: 'чувствительная тема', kind: 'handoff' };
+  // Ругань из-за долгого ожидания — не повод снова слать «передал»: ответ
+  // с готовыми шагами нужнее. Тон по-прежнему виден оператору в уведомлениях.
 
   if (!replyWindow(conversation).open) {
     return { action: 'skip', reason: 'окно ответа закрыто' };
@@ -228,7 +253,7 @@ export function decide(
   if (runtime.autoPerHour > 0) {
     const recentAi = store.aiRepliesSince(conversation.id, conversationStart(conversation, 3_600_000));
     if (recentAi >= runtime.autoPerHour) {
-      return { action: 'suggest', reason: `в этом диалоге уже ${recentAi} автоответов за час` };
+      return { action: 'suggest', reason: `в этом диалоге уже ${recentAi} автоответов за час`, kind: 'hold' };
     }
   }
 

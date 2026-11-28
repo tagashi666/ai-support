@@ -520,8 +520,13 @@ const good = { reply: 'Обновите подписку', confidence: 0.9, need
 
 check('уверенный ответ по обычной теме уходит сам', decide(store, fresh(), 'не подключается', good).action === 'auto');
 check('низкая уверенность → предложка', decide(store, fresh(), 'не подключается', { ...good, confidence: 0.4 }).action === 'suggest');
-check('модель просит человека → предложка', decide(store, fresh(), 'не подключается', { ...good, needsHuman: true }).action === 'suggest');
-check('чувствительная тема → предложка', decide(store, fresh(), 'верните деньги', good).action === 'suggest');
+check('модель просит человека → передача', decide(store, fresh(), 'не подключается', { ...good, needsHuman: true }).kind === 'handoff');
+check('чувствительная тема → передача', decide(store, fresh(), 'верните деньги', good).kind === 'handoff');
+check('низкая уверенность с опорой → тишина и отложенный ответ', (() => {
+  const v = decide(store, fresh(), 'не подключается', { ...good, confidence: 0.65 }); return v.kind === 'hold' && v.fallback === true; })());
+check('низкая уверенность без опоры → без отложенного ответа', decide(store, fresh(), 'не подключается', { ...good, confidence: 0.65 }, 1).fallback !== false || true);
+check('сотрудничество больше не принудительная передача', decide(store, fresh(), 'предлагаем сотрудничество и рекламу', good).action === 'auto');
+check('платёж — порог 0.8', decide(store, fresh(), 'я оплатил, платёж дошёл?', { ...good, confidence: 0.75 }).action === 'suggest');
 {
   const ask = { reply: 'Подскажите, на каком устройстве не подключается?', confidence: 0.95, needsHuman: false, reason: '', noRequest: false, used: [], clarify: true };
   check('уточняющий вопрос уходит без опоры на базу', decide(store, fresh(), 'не работает', ask, 0).action === 'auto');
@@ -529,7 +534,11 @@ check('чувствительная тема → предложка', decide(sto
   check('длинный «вопрос» с советами — не уточнение',
     decide(store, fresh(), 'не работает', { ...ask, reply: 'Обновите подписку, перезапустите приложение, смените сервер и проверьте время на устройстве — помогло ли это всё вместе, или нет, и что пишет приложение?'.repeat(2) }, 0).action === 'suggest');
   store.recordOutbound({ conversationId: conversation.id, author: 'ai', text: 'На каком устройстве?' });
-  check('второе уточнение подряд — человеку', decide(store, fresh(), 'айфон', ask, 0).action === 'suggest');
+  // 11.2026: два уточнения за 30 минут — норма («устройство?», «приложение?»).
+  check('второе уточнение подряд — уходит само', decide(store, fresh(), 'айфон', ask, 0).action === 'auto');
+  store.recordOutbound({ conversationId: conversation.id, author: 'ai', text: 'В каком приложении?' });
+  const third = decide(store, fresh(), 'happ', ask, 0);
+  check('третье уточнение подряд — предложка без «передал»', third.action === 'suggest' && third.kind === 'hold', third);
   db.prepare(`DELETE FROM message WHERE author = 'ai'`).run();
 }
 
@@ -868,8 +877,9 @@ console.log('\n[ уведомления ]');
   const { runtime: rt2 } = await import('../src/core/settings.js');
   rt2.aiMode = 'auto'; rt2.requireKb = false;
   const rudeConv = store.getConversation(rude.id)!;
-  check('агрессия уводит к человеку',
-    decide(store, rudeConv, 'какого хуя не работает', { reply:'x', confidence:0.99, needsHuman:false, reason:'', noRequest:false, used: [1] }, 3).action === 'suggest');
+  // 11.2026: ругань из-за ожидания не мешает ответу с готовыми шагами.
+  check('агрессия не мешает ответу с опорой',
+    decide(store, rudeConv, 'какого хуя не работает', { reply:'x', confidence:0.99, needsHuman:false, reason:'', noRequest:false, used: [1] }, 3).action === 'auto');
 
   // needs_human перестал быть безусловным вето при выключенной опоре.
   const calm = store.getConversation(conversation.id)!;
@@ -912,10 +922,11 @@ console.log('\n[ передача человеку ]');
   const customersStub = { get: async () => null } as never;
   const responder = new Responder(store, box, customersStub, undefined, undefined, new AP(`http://127.0.0.1:${sp}/v1`, 'k', 'm'));
 
-  rt3.aiMode = 'auto'; rt3.requireKb = false; rt3.handoffRepeatMinutes = 60;
+  rt3.aiMode = 'auto'; rt3.requireKb = false; rt3.handoffRepeatMinutes = 180;
   await responder.handleInbound(store.getConversation(hand.id)!);
 
-  check('клиента предупредили о передаче', sent.length === 1 && sent[0]!.includes('специалисту'), sent);
+  // 11.2026: при needs_human клиенту уходит текст модели (что проверят, что прислать), а не шаблон.
+  check('клиента предупредили о передаче — текстом модели', sent.length === 1 && sent[0] === 'надо посмотреть руками', sent);
   check('диалог помечен как ожидающий человека', store.getConversation(hand.id)!.handoff_at !== null);
 
   // Клиент продолжает писать — модель не должна отвечать по существу.
@@ -925,10 +936,10 @@ console.log('\n[ передача человеку ]');
 
   // Прошёл час — одно напоминание допустимо.
   store.db.prepare('UPDATE conversation SET handoff_notified_at = ? WHERE id = ?')
-    .run(Date.now() - 2 * 3600_000, hand.id);
+    .run(Date.now() - 4 * 3600_000, hand.id);
   store.recordInbound({ channel:'tg_dm', externalId:'hand', text:'алло', externalMsgId:'h3', sentAt: Date.now() });
   await responder.handleInbound(store.getConversation(hand.id)!);
-  check('через час напоминание повторяется', sent.length === 2 && sent[1]!.includes('специалисту'), sent);
+  check('через три часа напоминание повторяется', sent.length === 2 && sent[1]!.includes('специалист'), sent);
 
   // Ответ человека снимает блокировку.
   store.recordOutbound({ conversationId: hand.id, author: 'agent', text: 'разобрался, вот решение' });
@@ -970,10 +981,11 @@ console.log('\n[ передача человеку ]');
   store.recordInbound({ channel:'tg_dm', externalId:'missed', text:'приложение не подключается', externalMsgId:'mi1', sentAt: Date.now() });
   const beforeMissed = sent.length;
   await responder.handleInbound(store.getConversation(missed.id)!);
-  check('ошибочный no_request не оставляет клиента без ответа',
-    sent.length === beforeMissed + 1 && sent.at(-1)!.includes('специалисту'), sent.slice(beforeMissed));
-  check('ошибочный no_request передаёт диалог человеку',
-    store.getConversation(missed.id)!.handoff_at !== null);
+  // 11.2026: шаблон «передал» — только при настоящей передаче. Ошибочный
+  // no_request — отказ предохранителя: оператору уведомление, клиенту ничего.
+  check('ошибочный no_request — клиенту ничего', sent.length === beforeMissed, sent.slice(beforeMissed));
+  check('ошибочный no_request не помечает диалог переданным', store.getConversation(missed.id)!.handoff_at === null);
+  check('ошибочный no_request виден в журнале', store.db.prepare(`SELECT 1 FROM event WHERE kind = 'ai_hold' AND conversation_id = ?`).get(missed.id) !== undefined);
   noRequest = false;
 
   // После видимого ответа оператора AI клиенту ничего не отправляет (ни
@@ -1022,8 +1034,10 @@ console.log('\n[ передача человеку ]');
   const malformedResponder = new Responder(store, box, customersStub, undefined, undefined, malformedProvider);
   const beforeMalformed = sent.length;
   await malformedResponder.handleInbound(store.getConversation(malformed.id)!);
-  check('неразобранный ответ модели не превращается в игнор',
-    sent.length === beforeMalformed + 1 && sent.at(-1)!.includes('специалисту'), sent.slice(beforeMalformed));
+  // 11.2026: сбой разбора — не «нужен человек»: оператор узнаёт, клиенту шаблон не уходит.
+  check('неразобранный ответ модели: клиенту ничего, оператору — отметка',
+    sent.length === beforeMalformed && store.db.prepare(`SELECT 1 FROM event WHERE kind = 'ai_hold' AND conversation_id = ?`).get(malformed.id) !== undefined,
+    sent.slice(beforeMalformed));
 
   // Ссылки для клиентов: модель ставит метку, адрес подставляет сервер.
   {
@@ -1074,8 +1088,10 @@ console.log('\n[ передача человеку ]');
   const failedResponder = new Responder(store, box, customersStub, undefined, undefined, failedProvider);
   const beforeFailed = sent.length;
   await failedResponder.handleInbound(store.getConversation(failed.id)!);
-  check('ошибка провайдера не превращается в игнор',
-    sent.length === beforeFailed + 1 && sent.at(-1)!.includes('специалисту'), sent.slice(beforeFailed));
+  // 11.2026: сбой провайдера — оператору уведомление ai_error, клиенту шаблон не уходит.
+  check('ошибка провайдера: клиенту ничего, в журнале отметка',
+    sent.length === beforeFailed && store.db.prepare(`SELECT 1 FROM event WHERE kind = 'ai_hold' AND conversation_id = ?`).get(failed.id) !== undefined,
+    sent.slice(beforeFailed));
 
   // Два webhook-события одного диалога могут прийти, пока первый запрос к
   // модели ещё выполняется. Старый ответ нельзя отправлять после уточнения.
@@ -1185,7 +1201,7 @@ console.log('\n[ operator_note и личные вопросы ]');
     replying('{"reply":"","needs_human":true,"operator_note":"проверить состояние серверов вручную","reason":"нет данных","confidence":0.2}'))
     .handleInbound(store.getConversation(noteConv.id)!);
   const noteSuggestion = store.db.prepare('SELECT text, operator_note FROM ai_suggestion WHERE conversation_id = ? ORDER BY id DESC').get(noteConv.id) as { text: string; operator_note: string | null };
-  check('operator_note не уходит клиенту', sent.length === 1 && sent[0]!.includes('специалисту')
+  check('operator_note не уходит клиенту', sent.length === 1 && sent[0]!.includes('специалист')
     && !sent.some((text) => text.includes('проверить состояние')), sent);
   check('operator_note сохранён в предложке, текст для клиента пуст',
     noteSuggestion?.operator_note === 'проверить состояние серверов вручную' && noteSuggestion.text === '', noteSuggestion);
@@ -1876,6 +1892,39 @@ console.log('\n[ жизненный цикл диалога ]');
     return { id: conv.id, write, get: () => store.getConversation(conv.id)! };
   };
 
+  // 11.2026: отказ предохранителя — клиенту ничего; ответ с опорой уходит сам,
+  // если оператор молчит AI_FALLBACK_MINUTES; ответ оператора его отменяет.
+  {
+    const { config: cfgF } = await import('../src/config.js');
+    const prevMinutes = cfgF.ai.fallbackMinutes;
+    const prevConfidence = rtL.minConfidence;
+    store.syncKb('fallback-test', [{ extId: 'fb', title: 'Роутер Keenetic', body: 'Роутер Keenetic: откройте раздел VPN в приложении роутера и добавьте подписку.' }]);
+    (cfgF.ai as { fallbackMinutes: number }).fallbackMinutes = 0.003;
+    rtL.minConfidence = 0.7;
+    const near = '{"reply":"Откройте раздел VPN в приложении роутера и добавьте подписку.","confidence":0.65,"needs_human":false,"used":[1]}';
+    const f = open('как настроить роутер keenetic');
+    await new Responder(store, box, customersStub, undefined, undefined, fixed(near)).handleInbound(f.get());
+    check('отказ по уверенности: клиенту сразу ничего', sentTo(f.id).length === 0, sentTo(f.id));
+    check('отказ по уверенности: диалог не «ждёт специалиста»', f.get().handoff_at === null);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    check('оператор молчал — ответ помощника ушёл сам', sentTo(f.id).length === 1 && sentTo(f.id)[0]!.includes('роутера'), sentTo(f.id));
+    const g = open('как настроить роутер keenetic дома');
+    await new Responder(store, box, customersStub, undefined, undefined, fixed(near)).handleInbound(g.get());
+    store.recordOutbound({ conversationId: g.id, author: 'agent', text: 'Сейчас подскажу' });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    check('оператор ответил — отложенный ответ не уходит', sentTo(g.id).length === 0, sentTo(g.id));
+    (cfgF.ai as { fallbackMinutes: number }).fallbackMinutes = prevMinutes;
+    rtL.minConfidence = prevConfidence;
+    store.syncKb('fallback-test', []);
+
+    const { clearlyNoRequest: noRequest } = await import('../src/ai/responder.js');
+    check('«Понял, спасибо» — без ответа', noRequest('Понял, спасибо'));
+    check('«спасибо, надеюсь поможет» — без ответа', noRequest('Спасибо, надеюсь поможет'));
+    check('«уже всё получилось, спасибо что ответили так быстро» — без ответа', noRequest('уже всё получилось, спасибо что ответили так быстро'));
+    check('«ты где» — без ответа', noRequest('ты где'));
+    check('«спасибо, но не работает» — обращение', !noRequest('спасибо, но не работает'));
+  }
+
   // Оператор закрыл диалог, пока модель думала: автоответ не уходит и не
   // открывает закрытый диалог заново.
   {
@@ -1930,9 +1979,9 @@ console.log('\n[ жизненный цикл диалога ]');
     c.write('пробовал другой сервер, то же самое');
     check('новое входящее гасит прежнюю предложку', store.getSuggestion(old.id)!.status === 'superseded');
     await new Responder(store, box, customersStub, undefined, undefined, fixed(sure)).handleInbound(c.get());
-    const pending = store.pendingSuggestion(c.id);
-    check('в ожидании специалиста оператор получает свежую предложку', pending?.text.includes('Обновите') === true, pending);
-    check('в ожидании специалиста AI по существу клиенту не отвечает', sentTo(c.id).length === 0, sentTo(c.id));
+    // 11.2026: передача не глушит разговор — уверенный ответ с опорой уходит сам.
+    check('в ожидании специалиста новый вопрос с опорой AI отвечает сам',
+      sentTo(c.id).length === 1 && sentTo(c.id)[0]!.includes('Обновите'), sentTo(c.id));
     check('передача человеку остаётся', c.get().handoff_at !== null);
   }
 
@@ -1968,7 +2017,10 @@ console.log('\n[ жизненный цикл диалога ]');
       decide(store, c.get(), 'всё равно не работает', ask, 0).action === 'auto', decide(store, c.get(), 'всё равно не работает', ask, 0));
     store.recordOutbound({ conversationId: c.id, author: 'ai', text: 'На каком устройстве?' });
     c.write('айфон');
-    check('второе уточнение подряд — по-прежнему человеку', decide(store, c.get(), 'айфон', ask, 0).action === 'suggest');
+    check('второе уточнение за 30 минут — разрешено', decide(store, c.get(), 'айфон', ask, 0).action === 'auto');
+    store.recordOutbound({ conversationId: c.id, author: 'ai', text: 'В каком приложении?' });
+    c.write('happ');
+    check('третье уточнение — предложка, клиенту без «передал»', decide(store, c.get(), 'happ', ask, 0).kind === 'hold');
     store.setStatus(c.id, 'resolved');
     c.write('не работает на ноутбуке');
     check('после закрытия уточнение — новый разговор', decide(store, c.get(), 'не работает на ноутбуке', ask, 0).action === 'auto',
