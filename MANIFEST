@@ -97,6 +97,7 @@ src/channels/bedolaga.ts
 src/channels/minishop.ts
 src/channels/tgdm.ts
 src/cli/aieval.ts
+src/cli/aireplay.ts
 src/cli/kbmine.ts
 src/cli/rwprobe.ts
 src/cli/selfcheck.ts

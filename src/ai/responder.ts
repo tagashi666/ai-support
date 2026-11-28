@@ -9,7 +9,7 @@ import { checkOutbound } from './outbound.js';
 import { expandLinks, linksBlock, maskLinks, type CustomerLink } from './links.js';
 import { decide, personalTopics, resolveMode, type PersonalTopic } from './gate.js';
 import { isPaused } from '../core/pause.js';
-import { AiProvider, completeDraft, DRAFT_EXAMPLE, type ChatMessage, type ContentPart } from './provider.js';
+import { AiProvider, completeDraft, DRAFT_EXAMPLE, type AiDraft, type ChatMessage, type ContentPart } from './provider.js';
 import { activeInterfaceKnowledge, effectiveInterfaceMode, type InterfaceScreen } from './interface-kb.js';
 import { selectChunks } from './chunks.js';
 import { renderExamples, similarExamples, syncExamples } from './examples.js';
@@ -219,7 +219,7 @@ export function renderHistory(messages: Message[], maxChars = config.ai.historyC
  * Похожие ответы оператора — образец манеры. Ошибка здесь не должна
  * ронять ответ клиенту: без примеров модель просто пишет как раньше.
  */
-function examplesBlock(store: Store, query: string, conversationId?: number): string {
+export function examplesBlock(store: Store, query: string, conversationId?: number): string {
   if (config.ai.examples <= 0) return '';
   try {
     syncExamples(store);
@@ -1007,4 +1007,57 @@ export class Responder {
 /** Пауза «печатает…» перед автоответом: ~25 мс на символ, от 1,2 до 4 с. */
 export function typingDelayMs(text: string): number {
   return Math.min(4000, Math.max(1200, 600 + text.length * 25));
+}
+
+/** Итог прогона на реальных обращениях (src/cli/aireplay.ts): что ушло бы клиенту. */
+export type ReplayOutcome = 'answer' | 'clarify' | 'handoff' | 'waiting' | 'silent' | 'hold' | 'hold-fallback' | 'error';
+
+export interface ReplayInput {
+  store: Store;
+  conversation: Conversation;
+  /** История до обращения, время уже сдвинуто к now. */
+  history: Message[];
+  clientText: string;
+  draft: AiDraft | null;
+  sources: string[];
+  now: number;
+}
+
+const HANDOFF_LINE = /^\s*передал[аи]?\b/iu;
+
+/**
+ * Решение Responder без отправки: те же ранние фильтры, опора, замок и decide.
+ * Состояние диалога (ждёт специалиста, пауза после оператора, уточнения)
+ * восстанавливается из истории, а не из базы.
+ */
+export function replayRoute(input: ReplayInput): { outcome: ReplayOutcome; reason: string; text: string } {
+  const { history, clientText, draft, sources, now } = input;
+  const lastHuman = [...history].reverse().find((message) => message.direction === 'out' && message.author === 'agent');
+  const lastHandoff = [...history].reverse().find((message) => message.direction === 'out' && message.author === 'ai'
+    && (HANDOFF_LINE.test(message.text ?? '') || (message.text ?? '').trim() === runtime.handoffMessage.trim()));
+  const waiting = !!lastHandoff && (!lastHuman || lastHuman.created_at < lastHandoff.created_at);
+  const conversation = { ...input.conversation, handoff_at: waiting ? lastHandoff!.created_at : null,
+    handoff_notified_at: waiting ? lastHandoff!.created_at : null } as Conversation;
+  const store = {
+    humanHoldActive: (_id: number, minutes: number) => !!lastHuman && now - lastHuman.created_at < minutes * 60_000,
+    aiRepliesSince: (_id: number, since: number) => history.filter((m) => m.direction === 'out' && m.author === 'ai' && m.created_at > since).length,
+    listMessages: () => history,
+  } as unknown as Store;
+  if (waiting) return { outcome: 'waiting', reason: 'диалог ждёт специалиста', text: '' };
+  if (clearlyNoRequest(clientText)) return { outcome: 'silent', reason: 'нет обращения', text: '' };
+  if (!draft) return { outcome: 'handoff', reason: 'ответ не разобран', text: '' };
+  if (draft.noRequest) {
+    return clearlyNoRequest(clientText) ? { outcome: 'silent', reason: 'нет обращения', text: '' }
+      : { outcome: 'handoff', reason: 'no_request на обращение', text: '' };
+  }
+  const linked = expandLinks(draft.reply, runtime.customerLinks);
+  const usedKb = draft.used.filter((n) => n >= 1 && n <= sources.length);
+  const effective = { ...draft, reply: linked.text,
+    needsHuman: draft.needsHuman || (sources.length === 0 && !draft.clarify && linked.used.length === 0) };
+  const verdict = decide(store, conversation, clientText, effective, usedKb.length + linked.used.length, { assumeAuto: true });
+  if (verdict.action === 'skip') return { outcome: 'silent', reason: verdict.reason, text: '' };
+  const outbound = checkOutbound(linked.probe, config.ai.allowedDomains);
+  if (!outbound.ok) return { outcome: 'handoff', reason: `замок: ${outbound.found.join(', ')}`, text: effective.reply };
+  if (verdict.action !== 'auto') return { outcome: 'handoff', reason: verdict.reason, text: effective.reply };
+  return { outcome: effective.clarify ? 'clarify' : 'answer', reason: verdict.reason, text: effective.reply };
 }
