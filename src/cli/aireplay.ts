@@ -94,7 +94,7 @@ async function runCase(store: Store, provider: AiProvider, item: ReplayCase, now
     text: entry.text, media_type: null, media_file_id: null, created_at: entry.at + shift,
   }) as unknown as Message);
   const real = store.getConversation(item.conversation);
-  const conversation = { ...(real ?? {}), id: item.conversation, ai_mode: 'auto', escalated: 0, handoff_at: null, handoff_notified_at: null,
+  const conversation = { channel: 'telegram', ...(real ?? {}), id: item.conversation, ai_mode: 'auto', escalated: 0, handoff_at: null, handoff_notified_at: null,
     last_inbound_at: now, last_resolved_at: null } as unknown as Conversation;
   const searchText = kbQuery(item.text, history);
   const hits = store.searchKb(searchText, config.ai.kbLimit);

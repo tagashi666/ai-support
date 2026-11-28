@@ -237,7 +237,10 @@ export function decide(
     return { action: 'suggest', reason: 'уточняющий вопрос задавали уже дважды', kind: 'hold', fallback };
   }
   if (runtime.requireKb && kbHits === 0 && !clarifying) {
-    return { action: 'suggest', reason: 'ответ не опирается на базу знаний', kind: 'hold', fallback };
+    // Без опоры сам уходит только короткий вопрос: в утверждениях без базы
+    // модель выдумывает («аномальной активности не видим»).
+    const question = isClarifyingQuestion({ ...draft, clarify: true });
+    return { action: 'suggest', reason: 'ответ не опирается на базу знаний', kind: 'hold', fallback: fallback && question };
   }
   // Флаг модели уважаем, но не как безусловное вето: при выключенной
   // опоре на базу знаний решает уверенность, иначе переключатель

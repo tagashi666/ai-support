@@ -524,8 +524,9 @@ check('модель просит человека → передача', decide(
 check('чувствительная тема → передача', decide(store, fresh(), 'верните деньги', good).kind === 'handoff');
 check('низкая уверенность с опорой → тишина и отложенный ответ', (() => {
   const v = decide(store, fresh(), 'не подключается', { ...good, confidence: 0.65 }); return v.kind === 'hold' && v.fallback === true; })());
-check('нет опоры в базе → тишина и отложенный ответ', (() => {
-  const v = decide(store, fresh(), 'не подключается', { ...good, confidence: 0.7 }, 0); return v.kind === 'hold' && v.fallback === true; })());
+check('нет опоры, короткий вопрос → тишина и отложенный ответ', (() => {
+  const v = decide(store, fresh(), 'не подключается', { ...good, reply: 'Какая ошибка на экране?', confidence: 0.7 }, 0); return v.kind === 'hold' && v.fallback === true; })());
+check('нет опоры, утверждение → без отложенного ответа', decide(store, fresh(), 'не подключается', { ...good, reply: 'Аномальной активности мы не видим, включите 2FA.', confidence: 0.9 }, 0).fallback === false);
 check('догадка ниже 0.6 → без отложенного ответа', decide(store, fresh(), 'не подключается', { ...good, confidence: 0.4 }, 0).fallback === false);
 check('деньги → без отложенного ответа', decide(store, fresh(), 'когда продлится подписка после оплаты', { ...good, confidence: 0.65 }).fallback === false);
 check('сотрудничество больше не принудительная передача', decide(store, fresh(), 'предлагаем сотрудничество и рекламу', good).action === 'auto');
