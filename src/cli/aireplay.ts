@@ -6,7 +6,7 @@
  * клиенту по текущим правилам.
  *
  *   node dist/cli/aireplay.js extract --db copy.db --from 2026-08-11 --out cases.json [--answered 40]
- *   node dist/cli/aireplay.js run --db copy.db --cases cases.json --out report.json
+ *   node dist/cli/aireplay.js run --db copy.db --cases cases.json --out report.json [--settings values.json]
  *
  * Отчёт содержит тексты клиентов: держите его рядом с базой, не в git.
  */
@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { config } from '../config.js';
 import { openDatabase } from '../core/db.js';
 import { Store, type Conversation, type Message } from '../core/store.js';
-import { loadSettings, resolveService, runtime } from '../core/settings.js';
+import { applySettings, loadSettings, resolveService, runtime } from '../core/settings.js';
 import { AiProvider, completeDraft } from '../ai/provider.js';
 import { personalTopics } from '../ai/gate.js';
 import { activeInterfaceKnowledge, effectiveInterfaceMode } from '../ai/interface-kb.js';
@@ -135,6 +135,12 @@ async function main(): Promise<void> {
     return;
   }
   if (command !== 'run') throw new Error('команда: extract | run');
+  // Настройки «как будут после выкатки» — только в копии базы, той же проверкой, что в панели.
+  const settingsFile = arg('settings');
+  if (settingsFile) {
+    const result = applySettings(store, JSON.parse(readFileSync(settingsFile, 'utf8')) as Record<string, unknown>);
+    if (!result.ok) throw new Error(`настройки: ${result.error}`);
+  }
   if (!config.ai.apiKeys.length) throw new Error('AI_API_KEY не задан');
   const cases = JSON.parse(readFileSync(arg('cases') ?? 'cases.json', 'utf8')) as ReplayCase[];
   const provider = new AiProvider(config.ai.baseUrl, config.ai.apiKeys, arg('model'));
