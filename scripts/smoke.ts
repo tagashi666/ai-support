@@ -15,7 +15,7 @@ process.env.DB_PATH = join(dir, 'smoke.db');
 process.env.LOG_LEVEL = 'warn';
 process.env.AI_MODE = 'off';
 
-const { createBot, isBusinessMessageOutgoing } = await import('../src/channels/tgdm.js');
+const { createBot, isBusinessMessageOutgoing, isStartCommand } = await import('../src/channels/tgdm.js');
 const { Store, replyWindow, REPLY_WINDOW_MS } = await import('../src/core/store.js');
 const { openDatabase } = await import('../src/core/db.js');
 const { OperatorActiveError, Outbox, WindowClosedError } = await import('../src/core/outbox.js');
@@ -154,19 +154,47 @@ await bot.handleUpdate({
 } as never);
 check('самодиалог бизнес-аккаунта не создаёт обращение', store.listConversations().length === beforeSelfChat);
 
-// Обычная личка бота — отдельный канал, она не должна смешиваться с
-// перепиской Telegram Business того же пользователя.
-const before = store.listMessages(conversation.id).length;
-await bot.handleUpdate({
-  update_id: 900,
+// /start — служебная команда при первом открытии бота, а не обращение.
+// Без приветствия в профиле бот молчит, с ним — отвечает этим текстом.
+const botDm = (messageId: number, text: string) => ({
+  update_id: messageId,
   message: {
-    message_id: 900,
+    message_id: messageId,
     date: now,
     chat: { id: PEER, type: 'private' as const },
     from: { id: PEER, is_bot: false, first_name: 'Клиент', username: 'client_bot_dm' },
-    text: '/start',
+    text,
   },
-} as never);
+});
+const sentToTelegram: Array<{ method: string; payload: Record<string, unknown> }> = [];
+bot.api.config.use(async (prev, method, payload, signal) => {
+  if (method !== 'sendMessage') return prev(method, payload, signal);
+  sentToTelegram.push({ method, payload: payload as Record<string, unknown> });
+  return { ok: true, result: { message_id: 1, date: now, chat: { id: PEER, type: 'private' } } } as never;
+});
+check('isStartCommand распознаёт /start, /start@bot и deep link',
+  isStartCommand('/start') && isStartCommand('/start@support_bot') && isStartCommand('/start ref_42')
+  && !isStartCommand('/startup') && !isStartCommand('как /start?') && !isStartCommand(undefined));
+const conversationsBeforeStart = store.listConversations().length;
+await bot.handleUpdate(botDm(898, '/start') as never);
+check('/start без приветствия не создаёт обращение и не отвечает',
+  store.listConversations().length === conversationsBeforeStart && sentToTelegram.length === 0, sentToTelegram);
+store.saveServiceProfile('telegram-default', {
+  serviceName: 'Support',
+  greetingMessage: 'Здравствуйте! Опишите проблему.',
+  handoffMessage: 'Передаю оператору.',
+});
+await bot.handleUpdate(botDm(899, '/start ref_42') as never);
+check('/start с приветствием отвечает текстом профиля и не создаёт обращение',
+  store.listConversations().length === conversationsBeforeStart
+  && sentToTelegram.length === 1
+  && sentToTelegram[0]!.payload.text === 'Здравствуйте! Опишите проблему.'
+  && sentToTelegram[0]!.payload.chat_id === PEER, sentToTelegram);
+
+// Обычная личка бота — отдельный канал, она не должна смешиваться с
+// перепиской Telegram Business того же пользователя.
+const before = store.listMessages(conversation.id).length;
+await bot.handleUpdate(botDm(900, 'не работает подписка') as never);
 check('прямое сообщение боту не смешалось с Business', store.listMessages(conversation.id).length === before);
 conversations = store.listConversations();
 const botConversation = conversations.find((item) => item.channel === 'tg_bot');

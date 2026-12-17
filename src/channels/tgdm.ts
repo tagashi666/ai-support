@@ -143,6 +143,11 @@ export async function fetchAvatarFileId(bot: Bot, userId: number): Promise<strin
   }
 }
 
+/** `/start`, `/start@bot` и deep link `/start <payload>`. */
+export function isStartCommand(text: string | undefined): boolean {
+  return text !== undefined && /^\/start(?:@\w+)?(?:\s|$)/i.test(text);
+}
+
 /** Сообщение в Business-чате отправил именно этот бот (а не владелец вручную). */
 export function sentByThisBot(message: { sender_business_bot?: { id: number } }, botId: number): boolean {
   return message.sender_business_bot?.id === botId;
@@ -335,10 +340,19 @@ export function createBot(store: Store, tokenOrOptions: string | BotOptions = {}
   });
 
   /** Обычная личка бота — отдельный канал, независимо от Business Mode. */
-  bot.on('message', (ctx) => {
+  bot.on('message', async (ctx) => {
     const msg = ctx.msg;
     if (msg.chat.type !== 'private' || msg.from?.is_bot) return;
     const peerId = msg.chat.id;
+    // Telegram шлёт /start при первом открытии бота. Это не обращение:
+    // без фильтра появлялась пустая карточка, а AI пытался «ответить» на
+    // команду. Отвечаем приветствием профиля источника, если оно задано.
+    if (isStartCommand(msg.text)) {
+      const greeting = store.serviceProfiles()[botSourceId]?.greetingMessage.trim();
+      log.debug(`Команда /start от ${peerId} — ${greeting ? 'отправлено приветствие' : 'пропущено'}`);
+      if (greeting) await ctx.reply(greeting);
+      return;
+    }
     const media = extractMedia(msg);
     const recorded = store.recordInbound({
       channel: 'tg_bot',
