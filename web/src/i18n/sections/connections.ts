@@ -69,7 +69,7 @@ export const dict = {
   'connections.profile.name': 'Название',
   'connections.profile.nameHint': 'Видно клиенту. До {max} знаков.',
   'connections.profile.greeting': 'Приветствие',
-  'connections.profile.greetingHint': 'Первое сообщение клиенту. До {max} знаков, можно оставить пустым.',
+  'connections.profile.greetingHint': 'Первое сообщение клиенту и ответ бота при первом запуске. До {max} знаков, можно оставить пустым.',
   'connections.profile.handoff': 'Фраза при передаче человеку',
   'connections.profile.handoffHint': 'Что получит клиент, когда подключится сотрудник. От {min} до {max} знаков, можно оставить пустой.',
   'connections.profile.err.nameEmpty': 'Укажите название.',
